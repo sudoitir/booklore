@@ -1,0 +1,182 @@
+# Production Docker Compose Configuration for BookLore
+# Optimized for 1000 concurrent users
+# See docs/DOCKER-SYSTEM-REQUIREMENTS.md for detailed specifications
+
+services:
+  booklore:
+    image: booklore/booklore:latest
+    # Alternative: Use GitHub Container Registry
+    # image: ghcr.io/booklore-app/booklore:latest
+    container_name: booklore
+
+    environment:
+      # User and timezone configuration
+      - USER_ID=${APP_USER_ID:-1000}
+      - GROUP_ID=${APP_GROUP_ID:-1000}
+      - TZ=${TZ:-Etc/UTC}
+
+      # Database connection
+      - DATABASE_URL=${DATABASE_URL:-jdbc:mariadb://mariadb:3306/booklore?createDatabaseIfNotExist=true}
+      - DATABASE_USERNAME=${DB_USER:-booklore}
+      - DATABASE_PASSWORD=${DB_PASSWORD}
+
+      # Application configuration
+      - BOOKLORE_PORT=${BOOKLORE_PORT:-6060}
+      - SWAGGER_ENABLED=${SWAGGER_ENABLED:-false}
+      - FORCE_DISABLE_OIDC=${FORCE_DISABLE_OIDC:-false}
+
+      # JVM tuning for production (1000 users)
+      - JAVA_OPTS=-Xms12g -Xmx18g
+                  -XX:+UseG1GC
+                  -XX:MaxGCPauseMillis=200
+                  -XX:+UseStringDeduplication
+                  -XX:+OptimizeStringConcat
+                  -XX:+HeapDumpOnOutOfMemoryError
+                  -XX:HeapDumpPath=/app/data/heapdumps
+                  -Djava.security.egd=file:/dev/./urandom
+
+      # Logging
+      - ROOT_LOG_LEVEL=${ROOT_LOG_LEVEL:-INFO}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+
+    depends_on:
+      mariadb:
+        condition: service_healthy
+
+    ports:
+      - "${BOOKLORE_PORT:-6060}:${BOOKLORE_PORT:-6060}"
+
+    volumes:
+      - ${DATA_PATH:-./data}:/app/data
+      - ${BOOKS_PATH:-./books}:/books
+      - ${BOOKDROP_PATH:-./bookdrop}:/bookdrop
+      - ${HEAPDUMP_PATH:-./heapdumps}:/app/data/heapdumps
+
+    # Resource limits for production (1000 users - recommended spec)
+    deploy:
+      resources:
+        limits:
+          cpus: '12'
+          memory: 24G
+        reservations:
+          cpus: '8'
+          memory: 16G
+
+    # Health check
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:${BOOKLORE_PORT:-6060}/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+    restart: unless-stopped
+
+    # Logging configuration
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "100m"
+        max-file: "5"
+
+    # Network optimization
+    sysctls:
+      - net.core.somaxconn=4096
+      - net.ipv4.tcp_max_syn_backlog=4096
+
+    # Security: run as non-root (handled by entrypoint script)
+    # user: "${APP_USER_ID:-1000}:${APP_GROUP_ID:-1000}"
+
+  mariadb:
+    image: lscr.io/linuxserver/mariadb:11.4.5
+    container_name: mariadb
+
+    environment:
+      - PUID=${DB_USER_ID:-1000}
+      - PGID=${DB_GROUP_ID:-1000}
+      - TZ=${TZ:-Etc/UTC}
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD}
+      - MYSQL_DATABASE=${MYSQL_DATABASE:-booklore}
+      - MYSQL_USER=${DB_USER:-booklore}
+      - MYSQL_PASSWORD=${DB_PASSWORD}
+
+      # MariaDB performance tuning for 1000 users
+      - MYSQL_INITDB_SKIP_TZINFO=1
+
+    volumes:
+      - ${MARIADB_DATA_PATH:-./mariadb/config}:/config
+      - ./mariadb-custom.cnf:/etc/mysql/mariadb.conf.d/99-custom.cnf:ro
+
+    # Resource limits for production database (1000 users - recommended spec)
+    deploy:
+      resources:
+        limits:
+          cpus: '8'
+          memory: 24G
+        reservations:
+          cpus: '4'
+          memory: 16G
+
+    # Health check
+    healthcheck:
+      test: ["CMD", "mariadb-admin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+    restart: unless-stopped
+
+    # Logging configuration
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "100m"
+        max-file: "5"
+
+    # Keep MariaDB internal only (not exposed to host)
+    # ports:
+    #   - "3306:3306"  # Uncomment only for debugging
+
+# Optional: Add Redis for caching and session management (for horizontal scaling)
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: booklore-redis
+  #
+  #   command: redis-server --maxmemory 2gb --maxmemory-policy allkeys-lru --appendonly yes
+  #
+  #   volumes:
+  #     - ${REDIS_DATA_PATH:-./redis}:/data
+  #
+  #   deploy:
+  #     resources:
+  #       limits:
+  #         cpus: '2'
+  #         memory: 4G
+  #       reservations:
+  #         cpus: '1'
+  #         memory: 2G
+  #
+  #   healthcheck:
+  #     test: ["CMD", "redis-cli", "ping"]
+  #     interval: 10s
+  #     timeout: 3s
+  #     retries: 3
+  #
+  #   restart: unless-stopped
+
+# Networks
+networks:
+  default:
+    driver: bridge
+    driver_opts:
+      com.docker.network.driver.mtu: 1500
+
+# Volumes (optional - use named volumes instead of bind mounts)
+# volumes:
+#   booklore_data:
+#     driver: local
+#   booklore_books:
+#     driver: local
+#   mariadb_data:
+#     driver: local
